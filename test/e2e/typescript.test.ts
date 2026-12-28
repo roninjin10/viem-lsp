@@ -3,7 +3,7 @@ import { createClient } from 'viem'
 import { stdio, lspActions } from '../../src/index.js'
 import * as path from 'node:path'
 import * as fs from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -58,6 +58,33 @@ describe('typescript-language-server', () => {
   afterAll(async () => {
     await client.shutdown()
     await client.exit()
+  })
+
+  it('resolves the README reference and offers foo after the dot', async () => {
+    const uri = pathToFileURL(path.join(fixturesPath, 'example.ts')).href
+    const lines = ['const foo = 1', 'const values = { foo: foo }', 'values.']
+    const textDocument = { uri }
+    const position = { line: 1, character: lines[1].lastIndexOf('foo') }
+    await client.didOpen({
+      textDocument: { uri, languageId: 'typescript', version: 1, text: lines.join('\n') },
+    })
+    try {
+      expect((await client.hover({ textDocument, position }))?.contents).toBeDefined()
+      const definition = await client.definition({ textDocument, position })
+      const locations = Array.isArray(definition) ? definition : [definition]
+      expect(locations[0]).toMatchObject({
+        uri,
+        range: { start: { line: 0, character: lines[0].indexOf('foo') } },
+      })
+      const result = await client.completion({
+        textDocument,
+        position: { line: 2, character: lines[2].length },
+      })
+      const items = Array.isArray(result) ? result : result?.items
+      expect(items?.map(item => item.label)).toContain('foo')
+    } finally {
+      await client.didClose({ textDocument })
+    }
   })
 
   it('should provide hover information', async () => {

@@ -86,6 +86,13 @@ export class JsonRpcEndpoint {
     }
   }
 
+  rejectPending(error: Error): void {
+    for (const request of this.pendingRequests.values()) {
+      request.reject(error)
+    }
+    this.pendingRequests.clear()
+  }
+
   async request(method: string, params?: unknown): Promise<unknown> {
     const id = this.nextId++
     const message: JsonRpcMessage = { jsonrpc: '2.0', id, method, params }

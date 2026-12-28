@@ -1,5 +1,5 @@
 import { custom } from 'viem'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { JsonRpcEndpoint } from '../utils/framing.js'
 
 export type StdioTransportConfig = {
@@ -33,33 +33,38 @@ const NOTIFICATION_METHODS = new Set([
 ])
 
 export function stdio(config: StdioTransportConfig) {
-  let process: ChildProcess | null = null
   let endpoint: JsonRpcEndpoint | null = null
 
   const ensureConnection = () => {
-    if (!process) {
-      process = spawn(config.command, config.args ?? [], {
-        cwd: config.cwd,
-        env: config.env ?? globalThis.process.env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
+    if (endpoint) return endpoint
 
-      if (!process.stdin || !process.stdout) {
-        throw new Error('Failed to spawn process with stdio')
+    const child = spawn(config.command, config.args ?? [], {
+      cwd: config.cwd,
+      env: config.env ?? globalThis.process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    const connection = new JsonRpcEndpoint(child.stdin, child.stdout)
+    endpoint = connection
+
+    // A late exit from an old child must not disconnect its replacement.
+    const disconnect = (reason: string) => {
+      if (endpoint !== connection) return
+      endpoint = null
+      connection.rejectPending(new Error(`LSP server ${config.command} stopped (${reason})`))
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        child.kill()
       }
-
-      endpoint = new JsonRpcEndpoint(process.stdin, process.stdout)
-
-      process.on('error', (err) => {
-        console.error('LSP process error:', err)
-      })
-
-      process.on('exit', (code) => {
-        process = null
-        endpoint = null
-      })
     }
-    return endpoint!
+
+    const onError = (error: Error) => disconnect(error.message)
+    child.on('error', onError)
+    child.once('exit', (code, signal) => disconnect(signal ?? `exit code ${code}`))
+    child.stdin.on('error', onError)
+    child.stdin.once('close', () => disconnect('stdin closed'))
+    child.stdout.on('error', onError)
+    child.stdout.once('end', () => disconnect('stdout ended'))
+    child.stdout.once('close', () => disconnect('stdout closed'))
+    return connection
   }
 
   return custom(
@@ -77,6 +82,8 @@ export function stdio(config: StdioTransportConfig) {
     {
       key: 'stdio',
       name: 'LSP Stdio Transport',
+      // A new child needs a fresh initialize before any other request.
+      retryCount: 0,
     }
   )
 }
